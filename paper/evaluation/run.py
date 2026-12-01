@@ -22,6 +22,7 @@ RESULTS_DIR = Path(__file__).parent / "results"
 ENVS_DIR = Path(__file__).parent / "envs"
 WORKER_DIR_PREFIX = Path(__file__).parent / "worker_"
 HYPO_COMMAND = Path(__file__).parent.parent / "hypo.md"
+PLAN_COMPILER = Path(__file__).parent.parent / "property_plan_compiler.py"
 MAX_WORKERS = 20
 
 RESULTS_DIR.mkdir(exist_ok=True)
@@ -103,9 +104,9 @@ def get_worker_dir(worker_id: int) -> Path:
     claude_dir = worker_dir / ".claude" / "commands"
     hypo_command_file = claude_dir / "hypo.md"
 
-    if not hypo_command_file.exists():
-        claude_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy(HYPO_COMMAND, hypo_command_file)
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HYPO_COMMAND, hypo_command_file)
+    shutil.copy2(PLAN_COMPILER, worker_dir / "compile_property_plan.py")
 
     return worker_dir
 
@@ -142,10 +143,13 @@ def call_claude(
                 "Bash(pytest:*)",
                 "Edit(*.py)",
                 "Edit(*.md)",
+                "Edit(*.json)",
                 "Write(*.py)",
                 "Write(*.md)",
+                "Write(*.json)",
                 "Update(*.py)",
                 "Update(*.md)",
+                "Update(*.json)",
                 "Todo",
                 "WebFetch",
                 "--add-dir",
@@ -311,6 +315,8 @@ def test_module(task_info: tuple, packages: dict[str, dict], *, model: str = "op
             item.unlink()
         elif item.is_dir():
             shutil.rmtree(item)
+
+    shutil.copy2(PLAN_COMPILER, worker_dir / "compile_property_plan.py")
 
     call_id = call_claude(module_name, venv_path, worker_dir, package_name, model=model)
     collect_results(worker_dir, package_name, call_id, module_name)

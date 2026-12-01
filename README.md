@@ -9,16 +9,40 @@
 本仓库补的就是标准答案:构建一个 PyPI CVE 语料,把每个项目 checkout 到
 **修复前一刻**,于是「agent 有没有找到补丁修的那个缺陷」变成可机械判定的问题。
 
+## Agent backend
+
+`run.py` 默认通过 Codex CLI 执行 `hypo.md`，也保留 Claude Code：
+
+```bash
+python3 run.py example_packages/demo_colorama.json --agent codex
+python3 run.py example_packages/demo_colorama.json --agent claude --model sonnet
+```
+
+Codex 使用 `codex exec`，读取 `~/.codex/config.toml` 中的 provider/model；
+Claude 使用原来的 `/hypo <target>` slash command。批处理脚本也可用
+`AGENT=codex` 或 `AGENT=claude` 切换。
+
+## 默认工作流（结构化 property plan）
+
+`hypo.md` 现在要求 agent 先把文档承诺写成 `property_plan.json`，再由
+`property_plan_compiler.py` 生成 `pbt_test.py`。agent 不直接手写 Hypothesis
+测试；输入策略、断言、证据和预算都记录在计划里。
+
+- 编译器固定 `max_examples=200` 和 `deadline=None`。
+- `run.py` 会把编译器复制到每个 worker 目录，并命名为
+  `compile_property_plan.py`。
+- 旧版自由写测试的提示词只保留在 `experiments/hypo_baseline.md`，用于复现
+  已完成的对照实验；默认入口不再使用它。
+
 ## 新增的东西
 
-### 数据集流水线(`dataset/`)
+### 数据集(`dataset/`)
+
+旧 CVE 数据集和构建脚本已经删除。当前主数据集是
+`dataset/pbt_bench/`；目录说明见 `dataset/README.md`。
 
 ```
-build_dataset.py      OSV 批量导出      ->  dataset.csv        (2942 行,694 个包)
-enrich_functions.py   + 补丁 diff       ->  vuln_functions
-platform_scan.py      + 平台原语扫描    ->  platform           (新增)
-materialize.py        + git clone       ->  checkouts/<CVE>__<pkg>/  @ patch_commit^
-extract_properties.py + 运行 transcript ->  properties_*.csv   (新增)
+pbt_bench/            文档驱动的 Python 语义缺陷 benchmark
 ```
 
 - **`platform_scan.py`** —— 路径穿越类 CVE 常常只在 Windows 上成立,

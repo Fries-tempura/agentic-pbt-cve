@@ -43,13 +43,29 @@ def run_dirs(name: str):
     base = ROOT / "runs" / name
     dirs = ([base] if base.exists() else []) + sorted((ROOT / "runs").glob(f"{name}_r*"))
     return [d for d in dirs
-            if (d / "claude_result.json").exists()
-            and (d / "claude_result.json").stat().st_size]
+            if result_file(d) is not None]
+
+
+def result_file(d: Path) -> Path | None:
+    """Return the agent result artifact for a run directory, if present."""
+    for name in ("codex_result.json", "claude_result.json", "agent_result.json"):
+        path = d / name
+        if path.exists() and path.stat().st_size:
+            return path
+    path = d / "codex_last_message.txt"
+    if path.exists() and path.stat().st_size:
+        return path
+    return None
 
 
 def summary_of(d: Path) -> str:
+    path = result_file(d)
+    if path is None:
+        return ""
     try:
-        return json.loads((d / "claude_result.json").read_text()).get("result") or ""
+        if path.suffix == ".json":
+            return json.loads(path.read_text()).get("result") or ""
+        return path.read_text(errors="replace").strip()
     except Exception:
         return ""
 

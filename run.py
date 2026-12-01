@@ -18,12 +18,17 @@ from datetime import datetime
 from pathlib import Path
 from tqdm import tqdm
 
+import agent_backends
+
 # Configuration
 RESULTS_DIR = Path(__file__).parent / "results"
 ENVS_DIR = Path(__file__).parent / "envs"
 WORKER_DIR_PREFIX = Path(__file__).parent / "worker_"
 HYPO_COMMAND = Path(__file__).parent / "hypo.md"
+PLAN_COMPILER = Path(__file__).parent / "property_plan_compiler.py"
 MAX_WORKERS = 20
+AGENT = "codex"
+AGENT_STATE_DIRS = {".claude", ".codex"}
 
 # Install-source config (set from CLI in main()).
 # FROM_GIT: install each PyPI package from its GitHub default branch (master/HEAD).
@@ -226,100 +231,52 @@ def setup_package_venv(package_name: str, packages: dict[str, dict]) -> Path:
     return venv_path
 
 
+def install_compiler(worker_dir: Path) -> None:
+    """Put the fixed PropertyPlan compiler beside the agent's workspace."""
+    if PLAN_COMPILER.exists():
+        shutil.copy2(PLAN_COMPILER, worker_dir / "compile_property_plan.py")
+
+
 def get_worker_dir(worker_id: int) -> Path:
-    """Get or create worker directory with Claude commands setup."""
+    """Get or create a worker directory and any agent-specific prompt files."""
     worker_dir = WORKER_DIR_PREFIX / str(worker_id)
     worker_dir.mkdir(parents=True, exist_ok=True)
 
-    # Set up .claude/commands/hypo.md once per worker
-    claude_dir = worker_dir / ".claude" / "commands"
-    hypo_command_file = claude_dir / "hypo.md"
+    if AGENT == "claude":
+        # Claude Code consumes the workflow through a local slash command.
+        claude_dir = worker_dir / ".claude" / "commands"
+        hypo_command_file = claude_dir / "hypo.md"
 
-    if not hypo_command_file.exists():
         claude_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(HYPO_COMMAND, hypo_command_file)
+
+    install_compiler(worker_dir)
 
     return worker_dir
 
 
-def call_claude(
+def call_agent(
     module_name: str,
     venv_path: Path,
     worker_dir: Path,
     package_name: str,
     timeout: int = 3600,
-    model: str = "opus",
+    model: str | None = None,
 ) -> str:
-    """Run Claude hypo command and return call_id."""
+    """Run the configured agent on one target and return its call id."""
     call_id = str(uuid.uuid4())[:8]
-    venv_python = venv_path / "bin" / "python3"
-
-    # Set up environment. Prepending the venv's bin to PATH is what actually makes
-    # the agent's bare `python` / `pytest` resolve to this venv (hypo.md never reads
-    # $PYTHON); without it the agent silently tests whatever interpreter is first on
-    # the inherited PATH.
-    env = {
-        **os.environ,
-        "PYTHON": str(venv_python),  # legacy hint, kept for compatibility
-        "VIRTUAL_ENV": str(venv_path),
-        "PATH": str(venv_path / "bin") + os.pathsep + os.environ.get("PATH", ""),
-    }
-    env.pop("PYTHONHOME", None)
-
-    # Run Claude with restricted permissions
-    try:
-        result = subprocess.run(
-            [
-                "claude",
-                "--output-format",
-                "json",
-                "-p",
-                f"/hypo {module_name}",
-                "--allowedTools",
-                "Bash(python:*)",
-                "Bash(pytest:*)",
-                "Edit(*.py)",
-                "Edit(*.md)",
-                "Write(*.py)",
-                "Write(*.md)",
-                "Update(*.py)",
-                "Update(*.md)",
-                "Todo",
-                "WebFetch",
-                "--add-dir",
-                # Add the entire venv as accessible so it can read source code
-                str(venv_path),
-                "--permission-mode",
-                "acceptEdits",
-                "--model",
-                model,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(worker_dir),
-            env=env,
-        )
-
-        # Parse result
-        try:
-            data = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            data = {
-                "error": "Claude failed or returned invalid JSON",
-                "returncode": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-            }
-
-    except subprocess.TimeoutExpired:
-        data = {
-            "error": "Claude call timed out",
-            "timeout": timeout,
-            "module": module_name,
-        }
+    data = agent_backends.run_agent(
+        AGENT,
+        module_name,
+        venv_path,
+        worker_dir,
+        HYPO_COMMAND,
+        timeout=timeout,
+        model=model,
+    )
 
     # Log the call
+    data["agent"] = AGENT
     data["call_id"] = call_id
     data["module"] = module_name
     data["timestamp"] = datetime.now().isoformat()
@@ -336,19 +293,24 @@ def call_claude(
     log_dir = RESULTS_DIR / package_name / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    with open(log_dir / f"claude_call_{call_id}.json", "w") as f:
+    with open(log_dir / f"{AGENT}_call_{call_id}.json", "w") as f:
         json.dump(data, f, indent=2)
 
     return call_id
 
 
 def collect_results(
-    worker_dir: Path, package_name: str, call_id: str, module_name: str
+    worker_dir: Path,
+    package_name: str,
+    call_id: str,
+    module_name: str,
+    agent: str = "claude",
 ):
     """Collect bug reports and auxiliary files from worker directory."""
     package_results = RESULTS_DIR / package_name
     bug_reports_dir = package_results / "bug_reports"
     aux_files_dir = package_results / "aux_files" / call_id
+    log_name = f"{agent}_call_{call_id}.json"
 
     bug_reports_dir.mkdir(parents=True, exist_ok=True)
     aux_files_dir.mkdir(parents=True, exist_ok=True)
@@ -364,15 +326,15 @@ def collect_results(
     # Collect all other generated files (test files, etc.)
     for item in worker_dir.iterdir():
         if item.name.startswith("."):
-            continue  # Skip .claude directory
+            continue  # Skip agent state directories
         if item.is_file():
             shutil.copy(str(item), str(aux_files_dir / item.name))
-        elif item.is_dir() and item.name != ".claude":
+        elif item.is_dir() and item.name not in AGENT_STATE_DIRS:
             shutil.copytree(str(item), str(aux_files_dir / item.name))
 
     # Pull the target provenance (git commit / version) from the logged call, if any.
     target_provenance = None
-    log_file = RESULTS_DIR / package_name / "logs" / f"claude_call_{call_id}.json"
+    log_file = RESULTS_DIR / package_name / "logs" / log_name
     if log_file.exists():
         try:
             with open(log_file) as lf:
@@ -383,9 +345,11 @@ def collect_results(
     # Log call mapping
     mapping_file = package_results / "call_mappings.jsonl"
     mapping_data = {
+        "agent": agent,
         "call_id": call_id,
         "module": module_name,
         "timestamp": datetime.now().isoformat(),
+        "log_file": log_name,
         "bug_reports": bug_report_names,
         "aux_files_dir": str(aux_files_dir.relative_to(package_results)),
         "target_provenance": target_provenance,
@@ -397,8 +361,8 @@ def collect_results(
 
     # Clean worker directory for next use
     for item in worker_dir.iterdir():
-        if item.name == ".claude":
-            continue  # Keep the .claude directory
+        if item.name in AGENT_STATE_DIRS:
+            continue  # Keep agent state directories
         if item.is_file():
             item.unlink()
         elif item.is_dir():
@@ -409,7 +373,7 @@ def collect_results(
     duration_str = "N/A"
     error_info = ""
 
-    log_file = RESULTS_DIR / package_name / "logs" / f"claude_call_{call_id}.json"
+    log_file = RESULTS_DIR / package_name / "logs" / log_name
     if log_file.exists():
         try:
             with open(log_file) as f:
@@ -447,7 +411,12 @@ def collect_results(
         print(f"   🐛 Found {len(bug_report_names)} bug reports!")
 
 
-def test_module(task_info: tuple, packages: dict[str, dict], *, model: str = "opus") -> None:
+def test_module(
+    task_info: tuple,
+    packages: dict[str, dict],
+    *,
+    model: str | None = None,
+) -> None:
     """Test a single module - designed to run in a thread."""
     worker_id, package_name, module_name = task_info
 
@@ -463,15 +432,17 @@ def test_module(task_info: tuple, packages: dict[str, dict], *, model: str = "op
 
     # Clean worker directory before starting (remove any stray files from previous runs)
     for item in worker_dir.iterdir():
-        if item.name == ".claude":
-            continue  # Keep the .claude directory
+        if item.name in AGENT_STATE_DIRS:
+            continue  # Keep agent state directories
         if item.is_file():
             item.unlink()
         elif item.is_dir():
             shutil.rmtree(item)
 
-    call_id = call_claude(module_name, venv_path, worker_dir, package_name, model=model)
-    collect_results(worker_dir, package_name, call_id, module_name)
+    install_compiler(worker_dir)
+
+    call_id = call_agent(module_name, venv_path, worker_dir, package_name, model=model)
+    collect_results(worker_dir, package_name, call_id, module_name, agent=AGENT)
 
 
 def get_completed_modules() -> set:
@@ -500,6 +471,7 @@ def get_completed_modules() -> set:
                             module = data.get("module")
                             timestamp = data.get("timestamp")
                             call_id = data.get("call_id")
+                            log_file_name = data.get("log_file")
 
                             if module and timestamp and call_id:
                                 # Keep track of latest attempt per module
@@ -510,12 +482,17 @@ def get_completed_modules() -> set:
                                     latest_attempts[module] = {
                                         "timestamp": timestamp,
                                         "call_id": call_id,
+                                        "log_file": log_file_name,
                                     }
 
                 # Check if latest attempt for each module was successful
                 for module, attempt_info in latest_attempts.items():
                     call_id = attempt_info["call_id"]
-                    log_file = package_dir / "logs" / f"claude_call_{call_id}.json"
+                    log_name = (
+                        attempt_info.get("log_file")
+                        or f"claude_call_{call_id}.json"
+                    )
+                    log_file = package_dir / "logs" / log_name
 
                     if log_file.exists():
                         try:
@@ -538,7 +515,11 @@ def get_completed_modules() -> set:
 
 
 def run_parallel_tests(
-    packages: dict[str, dict], max_workers: int = MAX_WORKERS, *, model: str = "opus", preinstall_workers: int = 10
+    packages: dict[str, dict],
+    max_workers: int = MAX_WORKERS,
+    *,
+    model: str | None = None,
+    preinstall_workers: int = 10,
 ):
     """Run property-based tests on all packages in parallel."""
 
@@ -636,11 +617,18 @@ def main():
         help="Parallel workers for venv setup (default: 10)",
     )
     parser.add_argument(
+        "--agent",
+        type=str,
+        choices=list(agent_backends.SUPPORTED_AGENTS),
+        default="codex",
+        help="Agent CLI to run (default: codex)",
+    )
+    parser.add_argument(
         "--model",
         type=str,
-        choices=["opus", "sonnet", "haiku"],
-        default="opus",
-        help="Claude model to use (opus, sonnet, haiku)",
+        default=None,
+        help="Model name passed to the selected agent. Claude defaults to opus; "
+        "Codex defaults to its own config (e.g. from ~/.codex/config.toml).",
     )
     parser.add_argument(
         "--from-git",
@@ -664,7 +652,8 @@ def main():
 
     args = parser.parse_args()
 
-    global FROM_GIT, GITHUB_MAP, VENV_PYTHON
+    global AGENT, FROM_GIT, GITHUB_MAP, VENV_PYTHON
+    AGENT = args.agent
     FROM_GIT = args.from_git
     VENV_PYTHON = args.venv_python
     if FROM_GIT:
@@ -675,7 +664,8 @@ def main():
     total_packages = len(packages)
     total_modules = sum(len(info["modules"]) for info in packages.values())
     print(
-        f"📦 Loaded {total_packages} packages with {total_modules} total modules to test"
+        f"📦 Loaded {total_packages} packages with {total_modules} total modules to test "
+        f"(agent: {AGENT})"
     )
 
     run_parallel_tests(
@@ -686,6 +676,6 @@ def main():
     )
 
 
-# example usage: `python run.py packages.json --max-workers 1 --model sonnet`
+# example usage: `python run.py packages.json --max-workers 1 --agent codex`
 if __name__ == "__main__":
     main()

@@ -5,6 +5,10 @@ envs/
 /results/
 /worker_*/
 
+# 本地实验运行记录：保留在磁盘上，但不随代码仓库发布
+experiments/pilot_runs/
+experiments/zero_day_runs/
+
 # 虚拟环境与缓存
 .venv/
 .demo-venv/

@@ -1,0 +1,31 @@
+{
+  "description": "Pilot set: 10 problems containing at least one L3 bug and 10 problems with no L3 bug. Excludes BIDC-004 and TRNS-001 because they contain known pre-existing upstream defects.",
+  "with_l3": [
+    "BIDC-002",
+    "BOLT-004",
+    "CACH-005",
+    "DTUT-002",
+    "DCAC-003",
+    "LARK-002",
+    "MRSH-001",
+    "PORT-005",
+    "SRTD-004",
+    "TMLK-002"
+  ],
+  "without_l3": [
+    "ARWT-001",
+    "BIDC-003",
+    "CBOR-002",
+    "CONS-003",
+    "MRIT-004",
+    "MSET-001",
+    "PEND-002",
+    "PINT-001",
+    "PYPS-002",
+    "YAML-003"
+  ],
+  "excluded": [
+    "BIDC-004",
+    "TRNS-001"
+  ]
+}
