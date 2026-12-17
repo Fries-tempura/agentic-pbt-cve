@@ -219,7 +219,7 @@ def write_profile(path: Path) -> None:
 
 
 def prompt_text(problem: dict, stage: str = "baseline") -> str:
-    if stage == "treatment":
+    if stage.startswith("treatment"):
         harness = f"""# Experiment Workspace
 
 You are working in a self-contained workspace. The target library is installed and importable.
@@ -306,7 +306,7 @@ def prepare_workspace(problem: dict, run_dir: Path, variants: dict, stage: str =
         "addopts = -q\n"
     )
     write_profile(workspace / "conftest.py")
-    if stage == "treatment":
+    if stage.startswith("treatment"):
         shutil.copy2(PLAN_COMPILER, workspace / "compile_property_plan.py")
     (workspace / "TASK.md").write_text(prompt_text(problem, stage))
     return workspace
@@ -374,7 +374,7 @@ def run_one(stage: str, problem_id: str, repeat: int, model: str | None) -> dict
             "usage": data.get("usage"),
         }
 
-        if stage == "treatment":
+        if stage.startswith("treatment"):
             plan_file = workspace / "property_plan.json"
             if not plan_file.exists():
                 record["status"] = "no_property_plan"
